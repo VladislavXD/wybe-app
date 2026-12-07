@@ -1,0 +1,53 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Лимит тела запроса 15MB (загрузка логотипов/обложек на /api/venues/*/logo|cover;
+	# JSON-эндпоинты дополнительно ограничены до 100kb внутри NestJS).
+	request_body {
+		max_size 15MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# REST API: strip префикса /api -> NestJS без globalPrefix (/auth/*, /health/ready и т.д.)
+	handle_path /api/* {
+		reverse_proxy server:5000
+	}
+
+	# WebSocket (Socket.IO): клиент с NEXT_PUBLIC_WS_URL=https://<domain>/ws
+	# открывает WebSocket handshake по пути /socket.io/ (без strip).
+	handle /socket.io/* {
+		reverse_proxy server:5000
+	}
+
+	# Публичный редирект физических QR-кодов (/q/:code -> 302 /g/:id) без strip.
+	handle /q/* {
+		reverse_proxy server:5000
+	}
+
+	# Медиа из локального MinIO (основное хранилище на VPS). Только чтение (GET/HEAD) конкретных ключей.
+	# Консоль MinIO (:9001) и прямой API (:9000) наружу не публикуются; корень /media/ без ключа закрыт (404).
+	handle_path /media/* {
+		@media_write not method GET HEAD
+		respond @media_write 405
+		@media_root path /
+		respond @media_root 404
+		rewrite * /{$MINIO_BUCKET_NAME:trackup-storage}{uri}
+		reverse_proxy minio:9000
+	}
+
+	# Остальной трафик -> Next.js client (standalone)
+	handle {
+		reverse_proxy client:3000
+	}
+}

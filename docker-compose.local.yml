@@ -1,0 +1,234 @@
+# Локальный проверочный стенд с Caddy на localhost (без внешних секретов и домена).
+# Запуск:
+#   docker compose -f docker-compose.local.yml up -d --build
+# Остановка и очистка:
+#   docker compose -f docker-compose.local.yml down -v
+# Доступ:
+#   HTTP:  http://localhost:8080
+#   HTTPS: https://localhost:8443 (self-signed internal CA Caddy, curl -k)
+
+name: trackup-local
+
+x-logging: &local-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  proxy:
+    image: caddy:2.9.1-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8443:443"
+    environment:
+      MINIO_BUCKET_NAME: trackup-storage
+    volumes:
+      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
+      - local_caddy_data:/data
+      - local_caddy_config:/config
+    depends_on:
+      client:
+        condition: service_healthy
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - edge
+    logging: *local-logging
+
+  client:
+    image: trackup-client:local
+    build:
+      context: ../client
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SERVER_URL: ${LOCAL_ORIGIN:-http://localhost:8080}/api
+        NEXT_PUBLIC_WS_URL: ${LOCAL_ORIGIN:-http://localhost:8080}/ws
+        NEXT_PUBLIC_APP_URL: ${LOCAL_ORIGIN:-http://localhost:8080}
+        NEXT_PUBLIC_BRAND_NAME: Vybe
+        NEXT_PUBLIC_PAYMENTS_ENABLED: "false"
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/favicon.ico').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - edge
+    logging: *local-logging
+
+  migrate:
+    image: trackup-server:local
+    build:
+      context: ../server
+      dockerfile: Dockerfile
+    restart: "no"
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://trackup_local:trackup_local_pass_2026@postgres:5432/trackup_local?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    logging: *local-logging
+
+  server:
+    image: trackup-server:local
+    build:
+      context: ../server
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 15s
+    expose:
+      - "5000"
+    environment:
+      NODE_ENV: production
+      SERVER_PORT: "5000"
+      TRUST_PROXY: ${LOCAL_TRUST_PROXY:-1}
+      ALLOWED_ORIGIN: ${LOCAL_ALLOWED_ORIGIN:-http://localhost:8080,https://localhost:8443}
+      APPLICATION_URL: ${LOCAL_ORIGIN:-http://localhost:8080}
+      CLIENT_URL: ${LOCAL_ORIGIN:-http://localhost:8080}
+      BRAND_NAME: Vybe
+      DATABASE_URL: postgresql://trackup_local:trackup_local_pass_2026@postgres:5432/trackup_local?schema=public
+      REDIS_URI: redis://:local_redis_pass_2026@redis:6379/0
+      SESSION_SECRET: local-only-test-session-secret-not-for-production-2026
+      SESSION_NAME: session
+      SESSION_MAX_AGE: 30d
+      SESSION_SAME_SITE: lax
+      SESSION_FOLDER: "sessions:"
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: trackup_minio_local
+      MINIO_ROOT_PASSWORD: trackup_minio_local_pass_2026
+      MINIO_BUCKET_NAME: trackup-storage
+      MINIO_PUBLIC_URL: ${LOCAL_ORIGIN:-http://localhost:8080}/media
+      MINIO_REGION: us-east-1
+      STORAGE_INCLUDE_BUCKET_IN_URL: "false"
+      OAUTH_ENABLED: "false"
+      CF_TURNSTILE_ENABLED: "false"
+      PAYMENTS_ENABLED: "false"
+      PAYMENT_PROVIDER: stub
+      OWNER_MUSIC_OPS_ENABLED: "true"
+      DJ_INVITE_TTL_DAYS: "7"
+      MUSIC_CACHE_TTL_SEC: "300"
+      DEFAULT_TRACK_DURATION_SEC: "210"
+      REQUEST_EXPIRY_ENABLED: "true"
+      REQUEST_EXPIRY_INTERVAL_MS: "30000"
+      AUTO_ADVANCE_ENABLED: "true"
+      AUTO_ADVANCE_INTERVAL_MS: "5000"
+      AUTO_ADVANCE_GRACE_SEC: "5"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/health/ready').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - edge
+      - internal
+    logging: *local-logging
+
+  postgres:
+    image: postgres:15.12-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: trackup_local
+      POSTGRES_USER: trackup_local
+      POSTGRES_PASSWORD: trackup_local_pass_2026
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - local_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trackup_local -d trackup_local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+    logging: *local-logging
+
+  redis:
+    image: redis:7.4.2-alpine
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "128mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+      - "--requirepass"
+      - "local_redis_pass_2026"
+    environment:
+      REDIS_PASSWORD: local_redis_pass_2026
+    volumes:
+      - local_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+    logging: *local-logging
+
+  # Тот же закреплённый по digest образ MinIO, что и в production (RELEASE.2026-11-23T00-10-37Z).
+  # Порты 9000/9001 наружу не пробрасываются.
+  minio:
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589}
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: trackup_minio_local
+      MINIO_ROOT_PASSWORD: trackup_minio_local_pass_2026
+    volumes:
+      - local_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - edge
+      - internal
+    logging: *local-logging
+
+volumes:
+  local_caddy_data:
+  local_caddy_config:
+  local_pg_data:
+  local_redis_data:
+  local_minio_data:
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true

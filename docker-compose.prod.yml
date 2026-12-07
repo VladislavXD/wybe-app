@@ -1,0 +1,283 @@
+# Продакшен-стек TrackUp / Vybe (VPS + Docker Compose + Caddy + локальный MinIO).
+# Дефолты ресурсов и памяти безопасны для VPS 2 GB RAM / 2 vCPU; для 4 GB и 8 GB
+# задайте значения из таблицы в deploy/README.md внутри .env.prod.
+#
+# Запуск:
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+
+name: trackup-prod
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  proxy:
+    image: caddy:2.9.1-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@trackup.uz}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-trackup-storage}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      client:
+        condition: service_healthy
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - edge
+    mem_limit: ${PROXY_MEM_LIMIT:-128m}
+    cpus: ${PROXY_CPUS:-0.5}
+    logging: *default-logging
+
+  client:
+    image: ${CLIENT_IMAGE:-trackup-client}:${IMAGE_TAG:-latest}
+    build:
+      context: ../client
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SERVER_URL: ${NEXT_PUBLIC_SERVER_URL:-}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-}
+        NEXT_PUBLIC_BRAND_NAME: ${NEXT_PUBLIC_BRAND_NAME:-Vybe}
+        NEXT_PUBLIC_PAYMENTS_ENABLED: ${NEXT_PUBLIC_PAYMENTS_ENABLED:-false}
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/favicon.ico').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - edge
+    mem_limit: ${CLIENT_MEM_LIMIT:-384m}
+    cpus: ${CLIENT_CPUS:-0.5}
+    logging: *default-logging
+
+  migrate:
+    image: ${SERVER_IMAGE:-trackup-server}:${IMAGE_TAG:-latest}
+    build:
+      context: ../server
+      dockerfile: Dockerfile
+    restart: "no"
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    mem_limit: ${MIGRATE_MEM_LIMIT:-256m}
+    logging: *default-logging
+
+  server:
+    image: ${SERVER_IMAGE:-trackup-server}:${IMAGE_TAG:-latest}
+    build:
+      context: ../server
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 15s
+    expose:
+      - "5000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      SERVER_PORT: ${SERVER_PORT:-5000}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-}
+      APPLICATION_URL: ${APPLICATION_URL:-}
+      CLIENT_URL: ${CLIENT_URL:-}
+      BRAND_NAME: ${BRAND_NAME:-Vybe}
+      DATABASE_URL: ${DATABASE_URL:-}
+      REDIS_URI: ${REDIS_URI:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_NAME: ${SESSION_NAME:-session}
+      SESSION_MAX_AGE: ${SESSION_MAX_AGE:-30d}
+      SESSION_SAME_SITE: ${SESSION_SAME_SITE:-lax}
+      SESSION_DOMAIN: ${SESSION_DOMAIN:-}
+      SESSION_FOLDER: ${SESSION_FOLDER:-sessions:}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-trackup-storage}
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      STORAGE_INCLUDE_BUCKET_IN_URL: ${STORAGE_INCLUDE_BUCKET_IN_URL:-false}
+      MAIL_HOST: ${MAIL_HOST:-}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_LOGIN: ${MAIL_LOGIN:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      ESKIZ_EMAIL: ${ESKIZ_EMAIL:-}
+      ESKIZ_PASSWORD: ${ESKIZ_PASSWORD:-}
+      ESKIZ_FROM: ${ESKIZ_FROM:-4546}
+      ESKIZ_TEST_MODE: ${ESKIZ_TEST_MODE:-false}
+      OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
+      YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
+      CF_TURNSTILE_ENABLED: ${CF_TURNSTILE_ENABLED:-false}
+      CF_TURNSTILE_SECRET_KEY: ${CF_TURNSTILE_SECRET_KEY:-}
+      PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-false}
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-stub}
+      OWNER_MUSIC_OPS_ENABLED: ${OWNER_MUSIC_OPS_ENABLED:-true}
+      DJ_INVITE_TTL_DAYS: ${DJ_INVITE_TTL_DAYS:-7}
+      MUSIC_CACHE_TTL_SEC: ${MUSIC_CACHE_TTL_SEC:-300}
+      DEFAULT_TRACK_DURATION_SEC: ${DEFAULT_TRACK_DURATION_SEC:-210}
+      REQUEST_EXPIRY_ENABLED: ${REQUEST_EXPIRY_ENABLED:-true}
+      REQUEST_EXPIRY_INTERVAL_MS: ${REQUEST_EXPIRY_INTERVAL_MS:-30000}
+      AUTO_ADVANCE_ENABLED: ${AUTO_ADVANCE_ENABLED:-true}
+      AUTO_ADVANCE_INTERVAL_MS: ${AUTO_ADVANCE_INTERVAL_MS:-5000}
+      AUTO_ADVANCE_GRACE_SEC: ${AUTO_ADVANCE_GRACE_SEC:-5}
+      MUSIC_TABLE_ACTIVE_LIMIT: ${MUSIC_TABLE_ACTIVE_LIMIT:-2}
+      MUSIC_GUEST_ACTIVE_LIMIT: ${MUSIC_GUEST_ACTIVE_LIMIT:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/health/ready').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - edge
+      - internal
+    mem_limit: ${SERVER_MEM_LIMIT:-512m}
+    cpus: ${SERVER_CPUS:-1.0}
+    logging: *default-logging
+
+  postgres:
+    image: postgres:15.12-alpine
+    restart: unless-stopped
+    # Параметры памяти и соединений задаются через env (безопасные дефолты для 2 GB RAM / 2 vCPU)
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=${PG_SHARED_BUFFERS:-256MB}"
+      - "-c"
+      - "effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-768MB}"
+      - "-c"
+      - "work_mem=${PG_WORK_MEM:-4MB}"
+      - "-c"
+      - "maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-64MB}"
+      - "-c"
+      - "max_connections=${PG_MAX_CONNECTIONS:-50}"
+      - "-c"
+      - "wal_buffers=${PG_WAL_BUFFERS:-8MB}"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-trackup}
+      POSTGRES_USER: ${POSTGRES_USER:-trackup}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - internal
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    cpus: ${POSTGRES_CPUS:-0.75}
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4.2-alpine
+    restart: unless-stopped
+    # AOF для сохранности сессий при перезапуске; noeviction защищает sessions:* и user_sessions:*
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "${REDIS_MAXMEMORY:-128mb}"
+      - "--maxmemory-policy"
+      - "${REDIS_MAXMEMORY_POLICY:-noeviction}"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:-}"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - internal
+    mem_limit: ${REDIS_MEM_LIMIT:-192m}
+    cpus: ${REDIS_CPUS:-0.25}
+    logging: *default-logging
+
+  # Основное объектное хранилище медиа на VPS (порт 9000/9001 наружу НЕ пробрасывается;
+  # раздача файлов идёт только на чтение через Caddy /media/*).
+  # Закреплён по неизменяемому digest (RELEASE.2026-11-23T00-10-37Z, USER 65532, встроенный mc).
+  minio:
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589}
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - edge
+      - internal
+    mem_limit: ${MINIO_MEM_LIMIT:-256m}
+    cpus: ${MINIO_CPUS:-0.5}
+    logging: *default-logging
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pg_data:
+  redis_data:
+  minio_data:
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
