@@ -1,10 +1,49 @@
+# Файлы окружения с секретами
 .env
 .env.prod
 .env.local
-.env.*.local
+.env.*
+!.env*.example
 !*.example
+
+# Бэкапы и дампы БД
+backup/
 backups/
 *.dump
+*.dump.tmp
+*.dump.gz
 *.sql
+*.sql.gz
+*.bak
+*.backup
+*.tar.gz
+*.tgz
+*.zst
+
+# Локальные тома и данные контейнеров
+volumes/
+data/
+pg_data/
+redis_data/
+minio_data/
+caddy_data/
+caddy_config/
+local_*_data/
+local_caddy_config/
+
+# Ключи, сертификаты и прочие файлы с секретами
+secrets/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.secret
+*.secrets
+*credentials*
+rclone.conf
+
+# Логи и системные файлы
 *.log
 .DS_Store
