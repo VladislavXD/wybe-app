@@ -4,7 +4,7 @@ set -euo pipefail
 # Проверка здоровья стенда: /api/health/ready (200, db=up, redis=up, без Set-Cookie),
 # доступность Next.js (/favicon.ico) и свободное место на диске (<80%).
 # Использование:
-#   ./scripts/check-health.sh [https://app.trackup.uz]
+#   ./scripts/check-health.sh [https://app.wybe.uz]
 # Для локального стенда с self-signed TLS:
 #   CURL_INSECURE=1 ./scripts/check-health.sh https://localhost:8443
 

@@ -1,4 +1,4 @@
-# Деплой стенда TrackUp / Vybe (VPS + Docker Compose + Caddy + MinIO)
+# Деплой стенда Wybe (VPS + Docker Compose + Caddy + MinIO)
 
 Инфраструктура развёртывания `client` (Next.js 16 standalone), `server` (NestJS ESM + Prisma 7), PostgreSQL, Redis и локального MinIO на одном origin за reverse-proxy **Caddy 2** с автоматическим HTTPS.
 
@@ -118,6 +118,7 @@ docker builder prune -af --filter "until=168h"
 ## 4. Важные особенности сборки и маршрутизации
 
 1. **Единый origin в Caddy (`Caddyfile`)**:
+   - `wybe.uz` → постоянный редирект (`301`) на `https://app.wybe.uz{uri}`.
    - `/api/*` → `server:5000` со **strip префикса `/api`** (у NestJS нет `globalPrefix`).
    - `/socket.io/*` → `server:5000` **без strip** (WebSocket Upgrade; клиент с `NEXT_PUBLIC_WS_URL=https://<domain>/ws` использует `/ws` как namespace, а handshake идёт на `/socket.io/`).
    - `/q/*` → `server:5000` **без strip** (`302` на `/g/<id>?...`).
@@ -150,7 +151,7 @@ echo "$GHCR_WRITE_TOKEN" | docker login ghcr.io -u <github-user> --password-stdi
 ```bash
 export REGISTRY="ghcr.io/<github-org-or-user>"
 export TAG="v1.0.0"
-export DOMAIN="app.trackup.uz"
+export DOMAIN="app.wybe.uz"
 
 # Сборка server
 docker build --platform linux/amd64 \
@@ -162,7 +163,7 @@ docker build --platform linux/amd64 \
   --build-arg "NEXT_PUBLIC_SERVER_URL=https://${DOMAIN}/api" \
   --build-arg "NEXT_PUBLIC_WS_URL=https://${DOMAIN}/ws" \
   --build-arg "NEXT_PUBLIC_APP_URL=https://${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_BRAND_NAME=Vybe" \
+  --build-arg "NEXT_PUBLIC_BRAND_NAME=Wybe" \
   --build-arg "NEXT_PUBLIC_PAYMENTS_ENABLED=false" \
   -t "${REGISTRY}/trackup-client:${TAG}" \
   ./client
@@ -217,7 +218,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-deps -
    sudo mkdir -p /var/backups/trackup/pg /var/backups/trackup/minio
    sudo chown -R "$USER:$USER" /var/backups/trackup
    ```
-2. **DNS**: `dig +short app.trackup.uz` возвращает IP VPS.
+2. **DNS**: `dig +short app.wybe.uz` и `dig +short wybe.uz` возвращают IP VPS.
 3. **Окружение**:
    ```bash
    cd /opt/trackup/deploy
@@ -295,7 +296,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-deps -
 
 Перед отправкой макетов (наклеек / тейбл-тентов) в типографию проверьте каждый пункт:
 
-1. **Фиксированный боевой домен**: в `APPLICATION_URL` указан постоянный домен (например `https://app.trackup.uz`, **не** временный туннель, **не** IP-адрес и **не** `/api`). В QR зашита только короткая ссылка `https://<domain>/q/<code>` (без id стола/заведения).
+1. **Фиксированный боевой домен**: в `APPLICATION_URL` указан постоянный домен (например `https://app.wybe.uz`, **не** временный туннель, **не** IP-адрес и **не** `/api`). В QR зашита только короткая ссылка `https://<domain>/q/<code>` (без id стола/заведения).
 2. **Валидный HTTPS**: открывается в браузере без предупреждений о сертификате (валидная цепочка Let's Encrypt, автопродление Caddy работает, HSTS включён).
 3. **Проверка редиректа `/q/<code>`**:
    - `curl -sI https://<domain>/q/<code>` возвращает `HTTP/2 302` с `Location: https://<domain>/g/<id>?type=music&...`.
